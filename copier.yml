@@ -1,0 +1,88 @@
+_subdirectory: template
+_templates_suffix: .jinja
+_answers_file: .copier-answers.golang.yml
+
+project_type:
+  type: str
+  choices:
+    - cli
+    - library
+    - service
+  default: cli
+  help: Go project type (cli, library, or service)
+
+project_name:
+  type: str
+  help: Project name (lowercase, digits, hyphens, or underscores; identical to template-base)
+  validator: "{% if not (project_name | regex_search('^[a-z][a-z0-9_-]*$')) %}Use only [a-z0-9_-] starting with a lowercase letter.{% endif %}"
+
+module_path:
+  type: str
+  default: "github.com/to-be-continuous/{{ project_name }}"
+  help: Go module path for go.mod
+  validator: "{% if not (module_path | regex_search('^[a-z0-9-]+(\\.[a-z0-9-]+)+(/[a-zA-Z0-9._~-]+)+$')) %}Provide a valid Go module path with domain and path (for example github.com/org/repo).{% endif %}"
+
+project_description:
+  type: str
+  default: Strict Go project
+  help: Short project description
+
+author:
+  type: str
+  default: Pythonpoison48
+  help: Project author or maintainer
+
+license:
+  type: str
+  default: MIT
+  help: SPDX license identifier
+
+default_branch:
+  type: str
+  default: main
+  help: Default Git branch used by CI rules
+
+min_coverage:
+  type: int
+  default: 85
+  help: Minimum total statement coverage percentage (0-100)
+  validator: "{% if min_coverage < 0 or min_coverage > 100 %}Coverage must be between 0 and 100.{% endif %}"
+
+include_starter_code:
+  type: bool
+  default: true
+  help: Generate starter Go source and test files (set false when a child template supplies the skeleton)
+
+ci_provider:
+  type: str
+  choices:
+    - both
+    - github
+    - gitlab
+    - none
+  default: both
+  help: CI platform templates to generate
+
+binary_cache:
+  type: str
+  choices:
+    - cachix
+    - attic
+    - harmonia
+    - niks3
+    - none
+  default: cachix
+  help: External Nix binary cache used in CI
+
+_message_after_copy: |
+  Strict Go harness initialized for {{ project_name }} ({{ project_type }}, {{ module_path }}).
+  Next steps:
+    1. If not already applied, overlay template-base with:
+         lint_command="./scripts/verify-golang.sh --lint"
+         test_command="./scripts/verify-golang.sh --unit"
+    2. Initialize Git and lock Nix inputs:
+         git init && git add . && nix flake update && git add flake.lock
+    3. Install Git hooks inside the Nix shell:
+         nix develop --command lefthook install
+    4. Run all quality gates:
+         nix develop --command ./scripts/verify-golang.sh --all

@@ -1,0 +1,202 @@
+{%- if project_type == 'cli' -%}
+package main
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+
+	"{{ module_path }}/internal/core"
+)
+
+func TestRunCLI(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default arguments", func(t *testing.T) {
+		t.Parallel()
+
+		var buf bytes.Buffer
+		if err := run(t.Context(), nil, &buf); err != nil {
+			t.Fatalf("run() unexpected error: %v", err)
+		}
+		if got, want := buf.String(), "app:status=ready (active=1)\n"; got != want {
+			t.Fatalf("output = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("custom key and value", func(t *testing.T) {
+		t.Parallel()
+
+		var buf bytes.Buffer
+		if err := run(t.Context(), []string{"svc:mode", "strict"}, &buf); err != nil {
+			t.Fatalf("run() unexpected error: %v", err)
+		}
+		if !strings.Contains(buf.String(), "svc:mode=strict") {
+			t.Fatalf("output = %q, want substring %q", buf.String(), "svc:mode=strict")
+		}
+	})
+
+	t.Run("invalid key", func(t *testing.T) {
+		t.Parallel()
+
+		var buf bytes.Buffer
+		err := run(t.Context(), []string{"INVALID"}, &buf)
+		if !errors.Is(err, core.ErrInvalidKey) {
+			t.Fatalf("run() error = %v, want %v", err, core.ErrInvalidKey)
+		}
+	})
+}
+{%- else -%}
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"{{ module_path }}/internal/core"
+)
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) {
+	return 0, errors.New("read failed")
+}
+
+func TestServiceHTTPHandler(t *testing.T) {
+	t.Parallel()
+
+	store := core.NewStore()
+	logger := slog.New(slog.DiscardHandler)
+	handler := newHandler(store, logger)
+
+	t.Run("healthz", func(t *testing.T) {
+		t.Parallel()
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /healthz status = %d, want %d", rec.Code, http.StatusOK)
+		}
+	})
+
+	t.Run("put get delete lifecycle", func(t *testing.T) {
+		t.Parallel()
+
+		putReq := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/keys/svc:token", strings.NewReader("alpha"))
+		putRec := httptest.NewRecorder()
+		handler.ServeHTTP(putRec, putReq)
+		if putRec.Code != http.StatusNoContent {
+			t.Fatalf("PUT status = %d, want %d", putRec.Code, http.StatusNoContent)
+		}
+
+		getReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/keys/svc:token", nil)
+		getRec := httptest.NewRecorder()
+		handler.ServeHTTP(getRec, getReq)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("GET status = %d, want %d", getRec.Code, http.StatusOK)
+		}
+		var payload struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal(getRec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode GET response: %v", err)
+		}
+		if payload.Key != "svc:token" || payload.Value != "alpha" {
+			t.Fatalf("GET payload = %+v, want {Key:svc:token Value:alpha}", payload)
+		}
+
+		delReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/keys/svc:token", nil)
+		delRec := httptest.NewRecorder()
+		handler.ServeHTTP(delRec, delReq)
+		if delRec.Code != http.StatusNoContent {
+			t.Fatalf("DELETE status = %d, want %d", delRec.Code, http.StatusNoContent)
+		}
+
+		missReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/keys/svc:token", nil)
+		missRec := httptest.NewRecorder()
+		handler.ServeHTTP(missRec, missReq)
+		if missRec.Code != http.StatusNotFound {
+			t.Fatalf("GET after DELETE status = %d, want %d", missRec.Code, http.StatusNotFound)
+		}
+	})
+
+	t.Run("invalid key rejected", func(t *testing.T) {
+		t.Parallel()
+
+		for _, method := range []string{http.MethodPut, http.MethodGet, http.MethodDelete} {
+			req := httptest.NewRequestWithContext(t.Context(), method, "/v1/keys/BADKEY", nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s invalid key status = %d, want %d", method, rec.Code, http.StatusBadRequest)
+			}
+		}
+	})
+
+	t.Run("unreadable body rejected", func(t *testing.T) {
+		t.Parallel()
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/keys/svc:bad", failingReader{})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("PUT unreadable body status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
+}
+
+func TestRunServiceAndExecute(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default listen addr", func(t *testing.T) {
+		t.Parallel()
+
+		if got := resolveAddr(""); got != defaultListenAddr {
+			t.Fatalf("resolveAddr(\"\") = %q, want %q", got, defaultListenAddr)
+		}
+		if got := resolveAddr("127.0.0.1:0"); got != "127.0.0.1:0" {
+			t.Fatalf("resolveAddr(custom) = %q, want 127.0.0.1:0", got)
+		}
+	})
+
+	t.Run("graceful shutdown", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		var out, errOut bytes.Buffer
+
+		codeCh := make(chan int, 1)
+		go func() {
+			codeCh <- execute(ctx, "127.0.0.1:0", &out, &errOut)
+		}()
+
+		cancel()
+		if code := <-codeCh; code != 0 {
+			t.Fatalf("execute() = %d, want 0 (stderr=%s)", code, errOut.String())
+		}
+	})
+
+	t.Run("invalid listen address", func(t *testing.T) {
+		t.Parallel()
+
+		var out, errOut bytes.Buffer
+		if code := execute(t.Context(), "invalid:addr:99999", &out, &errOut); code != 1 {
+			t.Fatalf("execute(invalid addr) = %d, want 1", code)
+		}
+		if !strings.Contains(errOut.String(), "service failed") {
+			t.Fatalf("stderr = %q, want substring %q", errOut.String(), "service failed")
+		}
+	})
+}
+{%- endif %}
