@@ -53,143 +53,155 @@
     }
   );
 
-  config.perSystem = { config, pkgs, ... }: {
-    treefmt = {
-      projectRootFile = "flake.nix";
+  config.perSystem =
+    { config, pkgs, ... }:
+    let
+      # Work around nixpkgs-unstable tomli 2.5.0 vs semgrep tomli~=2.4.0 constraint.
+      semgrepPkg =
+        if pkgs.semgrep ? overridePythonAttrs then
+          pkgs.semgrep.overridePythonAttrs (old: {
+            pythonRelaxDeps = (old.pythonRelaxDeps or [ ]) ++ [ "tomli" ];
+          })
+        else
+          pkgs.semgrep;
+    in
+    {
+      treefmt = {
+        projectRootFile = "flake.nix";
 
-      settings.global.excludes = [
-        ".copier-answers*.yml"
-        ".direnv/**"
-        ".git/**"
-        ".githooks/**"
-        "coverage.out"
-        "flake.lock"
-        "lefthook.yml"
-        "scripts/new-worktree.sh"
-        "scripts/verify.sh"
-        "*.sarif"
-        "*.cdx.json"
-      ];
+        settings.global.excludes = [
+          ".copier-answers*.yml"
+          ".direnv/**"
+          ".git/**"
+          ".githooks/**"
+          "coverage.out"
+          "flake.lock"
+          "lefthook.yml"
+          "scripts/new-worktree.sh"
+          "scripts/verify.sh"
+          "*.sarif"
+          "*.cdx.json"
+        ];
 
-      programs = {
-        nixfmt = {
-          enable = true;
-          strict = true;
+        programs = {
+          nixfmt = {
+            enable = true;
+            strict = true;
+          };
+
+          shfmt = {
+            enable = true;
+            indent_size = 2;
+            simplify = true;
+          };
+
+          taplo.enable = true;
         };
-
-        shfmt = {
-          enable = true;
-          indent_size = 2;
-          simplify = true;
-        };
-
-        taplo.enable = true;
-      };
-    };
-
-    harness = {
-      packages = [
-        pkgs.actionlint
-        pkgs.betterleaks
-        pkgs.check-jsonschema
-        pkgs.conftest
-        pkgs.deadnix
-        pkgs.flake-checker
-        pkgs.jq
-        pkgs.lefthook
-        pkgs.nixf
-        pkgs.nixfmt
-        pkgs.semgrep
-        pkgs.shellcheck
-        pkgs.shfmt
-        pkgs.statix
-        pkgs.taplo
-        pkgs.trivy
-        pkgs.yamllint
-        pkgs.zizmor
-      ];
-
-      env = {
-        LC_ALL = "C.UTF-8";
-        LANG = "C.UTF-8";
       };
 
-      shellHook = ''
-        (
-          if [ -e .git ] && command -v git >/dev/null 2>&1; then
-            if [ -f lefthook.yml ] && command -v lefthook >/dev/null 2>&1; then
-              lefthook install >/dev/null 2>&1 || true
-            fi
+      harness = {
+        packages = [
+          pkgs.actionlint
+          pkgs.betterleaks
+          pkgs.check-jsonschema
+          pkgs.conftest
+          pkgs.deadnix
+          pkgs.flake-checker
+          pkgs.jq
+          pkgs.lefthook
+          pkgs.nixf
+          pkgs.nixfmt
+          semgrepPkg
+          pkgs.shellcheck
+          pkgs.shfmt
+          pkgs.statix
+          pkgs.taplo
+          pkgs.trivy
+          pkgs.yamllint
+          pkgs.zizmor
+        ];
 
-            if [ -d .gitignore.d ]; then
-              exclude_file="$(git rev-parse --git-path info/exclude 2>/dev/null || echo .git/info/exclude)"
-              mkdir -p "$(dirname "$exclude_file")"
-              touch "$exclude_file"
-              start_marker="# >>> harness-gitignore.d (managed, do not edit) >>>"
-              end_marker="# <<< harness-gitignore.d <<<"
-              tmp_exclude="$(mktemp)"
-              awk -v s="$start_marker" -v e="$end_marker" '
-                $0 == s { skip = 1; next }
-                $0 == e { skip = 0; next }
-                !skip { print }
-              ' "$exclude_file" >"$tmp_exclude"
-              {
-                printf '%s\n' "$start_marker"
-                for ignore_file in .gitignore.d/*.ignore; do
-                  if [ -f "$ignore_file" ]; then
-                    printf '# source: %s\n' "$ignore_file"
-                    cat "$ignore_file"
-                    printf '\n'
-                  fi
-                done
-                printf '%s\n' "$end_marker"
-              } >>"$tmp_exclude"
-              if ! cmp -s "$tmp_exclude" "$exclude_file"; then
-                mv "$tmp_exclude" "$exclude_file"
-              else
-                rm -f "$tmp_exclude"
+        env = {
+          LC_ALL = "C.UTF-8";
+          LANG = "C.UTF-8";
+        };
+
+        shellHook = ''
+          (
+            if [ -e .git ] && command -v git >/dev/null 2>&1; then
+              if [ -f lefthook.yml ] && command -v lefthook >/dev/null 2>&1; then
+                lefthook install >/dev/null 2>&1 || true
+              fi
+
+              if [ -d .gitignore.d ]; then
+                exclude_file="$(git rev-parse --git-path info/exclude 2>/dev/null || echo .git/info/exclude)"
+                mkdir -p "$(dirname "$exclude_file")"
+                touch "$exclude_file"
+                start_marker="# >>> harness-gitignore.d (managed, do not edit) >>>"
+                end_marker="# <<< harness-gitignore.d <<<"
+                tmp_exclude="$(mktemp)"
+                awk -v s="$start_marker" -v e="$end_marker" '
+                  $0 == s { skip = 1; next }
+                  $0 == e { skip = 0; next }
+                  !skip { print }
+                ' "$exclude_file" >"$tmp_exclude"
+                {
+                  printf '%s\n' "$start_marker"
+                  for ignore_file in .gitignore.d/*.ignore; do
+                    if [ -f "$ignore_file" ]; then
+                      printf '# source: %s\n' "$ignore_file"
+                      cat "$ignore_file"
+                      printf '\n'
+                    fi
+                  done
+                  printf '%s\n' "$end_marker"
+                } >>"$tmp_exclude"
+                if ! cmp -s "$tmp_exclude" "$exclude_file"; then
+                  mv "$tmp_exclude" "$exclude_file"
+                else
+                  rm -f "$tmp_exclude"
+                fi
               fi
             fi
-          fi
-        )
-      '';
+          )
+        '';
+      };
+
+      devShells.default = config.harness.mkShell {
+        inherit (config.harness)
+          packages
+          nativeBuildInputs
+          buildInputs
+          env
+          shellHook
+          hardeningDisable
+          ;
+      };
+
+      checks = {
+        statix = pkgs.runCommand "check-statix" { } ''
+          ${pkgs.statix}/bin/statix check ${inputs.self}
+          touch "$out"
+        '';
+
+        deadnix = pkgs.runCommand "check-deadnix" { } ''
+          ${pkgs.deadnix}/bin/deadnix --fail ${inputs.self}
+          touch "$out"
+        '';
+
+        nixf-tidy =
+          pkgs.runCommand "check-nixf-tidy"
+            {
+              nativeBuildInputs = [
+                pkgs.jq
+                pkgs.nixf
+              ];
+            }
+            ''
+              cd ${inputs.self}
+              bash ./scripts/check-nixf.sh
+              touch "$out"
+            '';
+      };
     };
-
-    devShells.default = config.harness.mkShell {
-      inherit (config.harness)
-        packages
-        nativeBuildInputs
-        buildInputs
-        env
-        shellHook
-        hardeningDisable
-        ;
-    };
-
-    checks = {
-      statix = pkgs.runCommand "check-statix" { } ''
-        ${pkgs.statix}/bin/statix check ${inputs.self}
-        touch "$out"
-      '';
-
-      deadnix = pkgs.runCommand "check-deadnix" { } ''
-        ${pkgs.deadnix}/bin/deadnix --fail ${inputs.self}
-        touch "$out"
-      '';
-
-      nixf-tidy =
-        pkgs.runCommand "check-nixf-tidy"
-          {
-            nativeBuildInputs = [
-              pkgs.jq
-              pkgs.nixf
-            ];
-          }
-          ''
-            cd ${inputs.self}
-            bash ./scripts/check-nixf.sh
-            touch "$out"
-          '';
-    };
-  };
 }
